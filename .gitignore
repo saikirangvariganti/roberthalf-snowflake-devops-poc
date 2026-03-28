@@ -1,0 +1,113 @@
+# ─── Secrets & Credentials ─────────────────────────────────────────────────
+*.pem
+*.key
+*.pfx
+*.p12
+*.jks
+*_rsa
+*_rsa.pub
+id_rsa*
+*.env
+.env.*
+!.env.example
+secrets.yaml
+secrets.yml
+*secret*
+*credential*
+git_pat.txt
+
+# ─── Terraform ──────────────────────────────────────────────────────────────
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfstate.backup
+.terraform.lock.hcl
+*.tfvars
+!example.tfvars
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+tfplan.binary
+tfplan.json
+crash.log
+
+# ─── DBT ────────────────────────────────────────────────────────────────────
+dbt/target/
+dbt/dbt_packages/
+dbt/logs/
+dbt/.user.yml
+dbt/profiles_local.yml
+
+# ─── Python ─────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+.eggs/
+.venv/
+venv/
+env/
+ENV/
+.Python
+pip-log.txt
+pip-delete-this-directory.txt
+*.pyc
+*.pyo
+.pytest_cache/
+.coverage
+coverage.xml
+htmlcov/
+.tox/
+.cache
+nosetests.xml
+test-results.xml
+test-report.html
+
+# ─── Snowflake ──────────────────────────────────────────────────────────────
+.snowflake/
+snowflake_private_key.p8
+snowsql_config.cfg
+
+# ─── Azure ──────────────────────────────────────────────────────────────────
+.azure/
+azure_credentials.json
+sp_credentials.json
+
+# ─── Flyway ─────────────────────────────────────────────────────────────────
+flyway/conf/flyway.local.conf
+.flyway/
+
+# ─── IDEs & Editors ─────────────────────────────────────────────────────────
+.vscode/settings.json
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# ─── Logs ───────────────────────────────────────────────────────────────────
+*.log
+logs/
+*.log.*
+
+# ─── Temp / OS ──────────────────────────────────────────────────────────────
+tmp/
+temp/
+.tmp/
+*.tmp
+*.bak
+*.orig
+.schema_registry.json
+
+# ─── Security Scan Artifacts ────────────────────────────────────────────────
+.secrets.baseline
+checkov-results.sarif
+trivy-results.sarif

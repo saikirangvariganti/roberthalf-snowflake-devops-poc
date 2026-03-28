@@ -1,0 +1,48 @@
+roberthalf_snowflake_devops:
+  target: dev
+  outputs:
+    dev:
+      type: snowflake
+      account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+      user: "{{ env_var('SNOWFLAKE_USER') }}"
+      private_key_path: "{{ env_var('SNOWFLAKE_PRIVATE_KEY_PATH', '') }}"
+      private_key_passphrase: "{{ env_var('SNOWFLAKE_PRIVATE_KEY_PASSPHRASE', '') }}"
+      role: DEV_DBT_ROLE
+      database: DEV_ANALYTICS_DB
+      warehouse: DEV_DBT_WH
+      schema: DBT_DEV
+      threads: 4
+      client_session_keep_alive: true
+      connect_retries: 3
+      connect_timeout: 10
+      query_tag: dbt_dev
+
+    staging:
+      type: snowflake
+      account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+      user: "{{ env_var('SNOWFLAKE_USER') }}"
+      private_key_path: "{{ env_var('SNOWFLAKE_PRIVATE_KEY_PATH') }}"
+      private_key_passphrase: "{{ env_var('SNOWFLAKE_PRIVATE_KEY_PASSPHRASE', '') }}"
+      role: STAGING_DBT_ROLE
+      database: STAGING_ANALYTICS_DB
+      warehouse: STAGING_DBT_WH
+      schema: DBT_STAGING
+      threads: 8
+      client_session_keep_alive: true
+      connect_retries: 3
+      query_tag: dbt_staging
+
+    prod:
+      type: snowflake
+      account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+      user: "{{ env_var('SNOWFLAKE_USER') }}"
+      private_key_path: "{{ env_var('SNOWFLAKE_PRIVATE_KEY_PATH') }}"
+      private_key_passphrase: "{{ env_var('SNOWFLAKE_PRIVATE_KEY_PASSPHRASE', '') }}"
+      role: PROD_DBT_ROLE
+      database: PROD_ANALYTICS_DB
+      warehouse: PROD_DBT_WH
+      schema: DBT_PROD
+      threads: 16
+      client_session_keep_alive: true
+      connect_retries: 5
+      query_tag: dbt_prod

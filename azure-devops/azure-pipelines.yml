@@ -1,0 +1,298 @@
+trigger:
+  branches:
+    include:
+      - main
+      - develop
+      - 'release/*'
+  paths:
+    include:
+      - terraform/**
+      - dbt/**
+      - flyway/**
+      - scripts/**
+      - app/**
+
+pr:
+  branches:
+    include:
+      - main
+      - develop
+
+variables:
+  - group: snowflake-devops-common
+  - name: TERRAFORM_VERSION
+    value: '1.7.0'
+  - name: DBT_VERSION
+    value: '1.7.0'
+  - name: FLYWAY_VERSION
+    value: '10.4.1'
+  - name: PYTHON_VERSION
+    value: '3.11'
+  - name: TF_WORKING_DIR
+    value: 'terraform/environments'
+  - name: PIPELINE_ENVIRONMENT
+    value: $[variables['Build.SourceBranchName']]
+
+stages:
+# ─── Stage 1: Validate ───────────────────────────────────────────────────
+- stage: Validate
+  displayName: 'Validate — Terraform, DBT, Flyway'
+  pool:
+    vmImage: 'ubuntu-latest'
+  jobs:
+  - job: TerraformValidate
+    displayName: 'Terraform Validate & Lint'
+    steps:
+    - task: TerraformInstaller@1
+      inputs:
+        terraformVersion: $(TERRAFORM_VERSION)
+
+    - script: |
+        terraform init -backend=false
+        terraform validate
+        terraform fmt -check -recursive
+      displayName: 'Terraform Validate & Format Check'
+      workingDirectory: $(TF_WORKING_DIR)/dev
+
+    - script: |
+        pip install checkov
+        checkov -d terraform/ --framework terraform \
+          --skip-check CKV_AZURE_1,CKV2_AZURE_1 \
+          --output sarif \
+          --output-file checkov-results.sarif
+      displayName: 'Checkov Security Scan'
+      continueOnError: true
+
+    - task: PublishBuildArtifacts@1
+      inputs:
+        pathToPublish: 'checkov-results.sarif'
+        artifactName: 'security-scan-results'
+      condition: always()
+
+  - job: DBTValidate
+    displayName: 'DBT Compile & Test'
+    steps:
+    - task: UsePythonVersion@0
+      inputs:
+        versionSpec: $(PYTHON_VERSION)
+
+    - script: |
+        pip install dbt-snowflake==$(DBT_VERSION)
+        cd dbt
+        dbt deps
+        dbt compile --profiles-dir . --target dev
+      displayName: 'DBT Compile'
+      env:
+        SNOWFLAKE_ACCOUNT: $(SNOWFLAKE_ACCOUNT)
+        SNOWFLAKE_USER: $(SNOWFLAKE_SERVICE_ACCOUNT)
+        SNOWFLAKE_PRIVATE_KEY_PATH: $(SNOWFLAKE_PRIVATE_KEY_PATH)
+
+    - script: |
+        cd dbt
+        dbt test --profiles-dir . --target dev \
+          --select tag:staging \
+          --store-failures
+      displayName: 'DBT Run Staging Tests'
+      env:
+        SNOWFLAKE_ACCOUNT: $(SNOWFLAKE_ACCOUNT)
+        SNOWFLAKE_USER: $(SNOWFLAKE_SERVICE_ACCOUNT)
+
+  - job: FlywayValidate
+    displayName: 'Flyway Migration Validate'
+    steps:
+    - script: |
+        wget -qO flyway.tar.gz \
+          "https://repo1.maven.org/maven2/org/flywaydb/flyway-commandline/${FLYWAY_VERSION}/flyway-commandline-${FLYWAY_VERSION}-linux-x64.tar.gz"
+        tar -xzf flyway.tar.gz
+        ./flyway-${FLYWAY_VERSION}/flyway \
+          -url="$(SNOWFLAKE_FLYWAY_URL)" \
+          -user="$(SNOWFLAKE_USER)" \
+          -password="$(SNOWFLAKE_PASSWORD)" \
+          -locations="filesystem:flyway/sql" \
+          validate
+      displayName: 'Flyway Validate Migrations'
+      env:
+        FLYWAY_VERSION: $(FLYWAY_VERSION)
+        SNOWFLAKE_FLYWAY_URL: $(SNOWFLAKE_FLYWAY_URL_DEV)
+        SNOWFLAKE_USER: $(SNOWFLAKE_SERVICE_ACCOUNT)
+        SNOWFLAKE_PASSWORD: $(SNOWFLAKE_SERVICE_PASSWORD)
+
+# ─── Stage 2: Test ───────────────────────────────────────────────────────
+- stage: Test
+  displayName: 'Test — Unit, Integration, Data Quality'
+  dependsOn: Validate
+  condition: succeeded()
+  pool:
+    vmImage: 'ubuntu-latest'
+  jobs:
+  - job: PythonTests
+    displayName: 'Python Unit & Integration Tests'
+    steps:
+    - task: UsePythonVersion@0
+      inputs:
+        versionSpec: $(PYTHON_VERSION)
+
+    - script: |
+        pip install -r app/requirements.txt
+        pip install pytest pytest-cov pytest-html
+        pytest tests/ -v \
+          --cov=app \
+          --cov-report=xml:coverage.xml \
+          --html=test-report.html \
+          --self-contained-html \
+          -m "not integration"
+      displayName: 'Run Unit Tests'
+
+    - task: PublishTestResults@2
+      inputs:
+        testResultsFiles: '**/test-*.xml'
+        testRunTitle: 'Python Unit Tests'
+      condition: always()
+
+    - task: PublishCodeCoverageResults@1
+      inputs:
+        codeCoverageTool: Cobertura
+        summaryFileLocation: coverage.xml
+      condition: always()
+
+  - job: DataQualityGate
+    displayName: 'Data Quality Gate Checks'
+    steps:
+    - task: UsePythonVersion@0
+      inputs:
+        versionSpec: $(PYTHON_VERSION)
+
+    - script: |
+        pip install snowflake-connector-python great-expectations
+        python scripts/data_quality_checks.py \
+          --environment dev \
+          --output-format junit \
+          --output-file dq-results.xml
+      displayName: 'Run Data Quality Checks'
+      env:
+        SNOWFLAKE_ACCOUNT: $(SNOWFLAKE_ACCOUNT)
+        SNOWFLAKE_USER: $(SNOWFLAKE_SERVICE_ACCOUNT)
+        SNOWFLAKE_PASSWORD: $(SNOWFLAKE_SERVICE_PASSWORD)
+
+    - task: PublishTestResults@2
+      inputs:
+        testResultsFiles: 'dq-results.xml'
+        testRunTitle: 'Data Quality Gate'
+      condition: always()
+
+# ─── Stage 3: Deploy Dev ─────────────────────────────────────────────────
+- stage: DeployDev
+  displayName: 'Deploy — Development'
+  dependsOn: Test
+  condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/develop'))
+  variables:
+    - group: snowflake-devops-dev
+  pool:
+    vmImage: 'ubuntu-latest'
+  jobs:
+  - deployment: DeployTerraformDev
+    displayName: 'Terraform Apply — Dev'
+    environment: 'snowflake-devops-dev'
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+          - task: TerraformInstaller@1
+            inputs:
+              terraformVersion: $(TERRAFORM_VERSION)
+
+          - script: |
+              terraform init
+              terraform plan -out=tfplan.binary -var-file=dev.tfvars
+              terraform show -json tfplan.binary > tfplan.json
+            displayName: 'Terraform Plan'
+            workingDirectory: $(TF_WORKING_DIR)/dev
+            env:
+              ARM_CLIENT_ID: $(AZURE_CLIENT_ID)
+              ARM_CLIENT_SECRET: $(AZURE_CLIENT_SECRET)
+              ARM_TENANT_ID: $(AZURE_TENANT_ID)
+              ARM_SUBSCRIPTION_ID: $(AZURE_SUBSCRIPTION_ID)
+              TF_VAR_snowflake_account: $(SNOWFLAKE_ACCOUNT)
+              TF_VAR_snowflake_username: $(SNOWFLAKE_SERVICE_ACCOUNT)
+              TF_VAR_snowflake_private_key_pem: $(SNOWFLAKE_PRIVATE_KEY_PEM)
+
+          - script: |
+              terraform apply -auto-approve tfplan.binary
+            displayName: 'Terraform Apply'
+            workingDirectory: $(TF_WORKING_DIR)/dev
+            env:
+              ARM_CLIENT_ID: $(AZURE_CLIENT_ID)
+              ARM_CLIENT_SECRET: $(AZURE_CLIENT_SECRET)
+              ARM_TENANT_ID: $(AZURE_TENANT_ID)
+              ARM_SUBSCRIPTION_ID: $(AZURE_SUBSCRIPTION_ID)
+
+  - job: FlywayMigrateDev
+    displayName: 'Flyway Migrate — Dev'
+    dependsOn: DeployTerraformDev
+    steps:
+    - script: |
+        ./flyway-${FLYWAY_VERSION}/flyway \
+          -url="$(SNOWFLAKE_FLYWAY_URL_DEV)" \
+          -user="$(SNOWFLAKE_USER)" \
+          -password="$(SNOWFLAKE_PASSWORD)" \
+          -locations="filesystem:flyway/sql" \
+          migrate
+      displayName: 'Run Flyway Migrations'
+
+  - job: DBTRunDev
+    displayName: 'DBT Run — Dev'
+    dependsOn: FlywayMigrateDev
+    steps:
+    - script: |
+        pip install dbt-snowflake==$(DBT_VERSION)
+        cd dbt
+        dbt deps
+        dbt run --profiles-dir . --target dev --full-refresh
+        dbt test --profiles-dir . --target dev --store-failures
+      displayName: 'DBT Full Refresh + Test'
+
+# ─── Stage 4: Deploy Prod ────────────────────────────────────────────────
+- stage: DeployProd
+  displayName: 'Deploy — Production'
+  dependsOn: DeployDev
+  condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+  variables:
+    - group: snowflake-devops-prod
+  pool:
+    vmImage: 'ubuntu-latest'
+  jobs:
+  - deployment: DeployTerraformProd
+    displayName: 'Terraform Apply — Prod'
+    environment: 'snowflake-devops-prod'
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+          - task: TerraformInstaller@1
+            inputs:
+              terraformVersion: $(TERRAFORM_VERSION)
+
+          - script: |
+              terraform init
+              terraform plan -out=tfplan.binary -var-file=prod.tfvars
+              terraform apply -auto-approve tfplan.binary
+            displayName: 'Terraform Apply Prod'
+            workingDirectory: $(TF_WORKING_DIR)/prod
+
+  - job: FlywayMigrateProd
+    displayName: 'Flyway Migrate — Prod'
+    dependsOn: DeployTerraformProd
+    steps:
+    - script: |
+        ./flyway migrate -locations="filesystem:flyway/sql"
+      displayName: 'Flyway Migrate Production'
+
+  - job: DBTRunProd
+    displayName: 'DBT Run — Prod (Incremental)'
+    dependsOn: FlywayMigrateProd
+    steps:
+    - script: |
+        cd dbt
+        dbt run --profiles-dir . --target prod
+        dbt test --profiles-dir . --target prod --store-failures
+      displayName: 'DBT Incremental Run + Test'
